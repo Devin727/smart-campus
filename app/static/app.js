@@ -168,7 +168,7 @@ async function start(token) {
   $("app").hidden = false;
   $("meta-prefix").textContent = state.meta.topic_prefix;
   $("meta-student").textContent = state.meta.student_id || "–";
-  $("meta-user").textContent = `${state.meta.username} · ${state.role === "manager" ? "제어 가능" : "조회 전용"}`;
+  $("meta-user").textContent = `${state.meta.username} · ${state.role === "manager" ? "환기장치 제어" : "조회 전용"}`;
 
   await Promise.all([refreshDevices(), refreshLatest(), refreshAlerts()]);
   await loadHistory();
@@ -400,9 +400,9 @@ function buildScene(list) {
   nodes.push(refs.heat);
   nodes.push(el("div", { class: "wall up", style: { left: 0, top: `${-WALL_H}px`, width: `${ROOM_W}px`, height: `${WALL_H}px` } }));
   nodes.push(el("div", { class: "wall side", style: { left: `${-WALL_H}px`, top: 0, width: `${WALL_H}px`, height: `${ROOM_D}px`, transformOrigin: "100% 50%", transform: "rotateY(90deg)" } }));
-  refs.board = el("div", { class: "board", style: { left: "170px", top: "-78px", width: "180px", height: "80px", transformOrigin: "50% 100%", transform: "translateZ(62px) rotateX(-90deg)" } });
-  refs.board.textContent = "Department of Embedded System Engineering";
-  nodes.push(refs.board);
+  refs.board = el("strong", { class: "board-room" });
+  nodes.push(el("div", { class: "board", style: { left: "115px", top: "-116px", width: "260px", height: "118px", transformOrigin: "50% 100%", transform: "translateZ(48px) rotateX(-90deg)" } },
+    refs.board, el("span", { class: "board-dept", text: "Department of Embedded System Engineering" })));
   nodes.push(box("desk", 215, 60, 0, 90, 30, 34));                                  // 교탁
   for (const d of DESKS) nodes.push(box("desk", d.x, d.y, 0, 76, 34, 30));
   for (const s of SEATS) {
@@ -462,6 +462,7 @@ function renderScene() {
   const list = room ? devicesIn(room) : [];
   $("room-title").textContent = room ? `강의실 ${room}` : "강의실";
   const refs = ensure("scene", `${room}#${list.map((d) => `${d.device_id}:${d.type}`).join("|")}`, () => buildScene(list));
+  refs.board.textContent = room || "";
 
   let maxTemp = null, maxCo2 = null, people = null, summary = [];
   for (const dev of list) {
