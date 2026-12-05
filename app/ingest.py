@@ -20,12 +20,17 @@ import paho.mqtt.client as mqtt
 
 import config
 import db
+from alerts import AlertEngine, Episode
+from sse import Hub
+from status import device_status
 from validation import Invalid, parse_reading
 
 log = logging.getLogger("ingest")
 
 BATCH_MAX = 500          # 한 트랜잭션에 묶는 최대 메시지 수 (폭주 때 커밋 횟수를 줄인다)
 STATS_EVERY_S = 30       # 통계 로그 주기
+TICK_S = 1               # 시간이 흘러야 알 수 있는 것(stale · 문 열림 120초)을 확인하는 주기
+SSE_SKIP_KINDS = ("imu",)   # 초당 여러 건 · 큰 payload 라 실시간 화면에는 보내지 않는다 (조회는 /readings)
 
 
 @dataclass
@@ -36,6 +41,7 @@ class Device:
     conn: str | None = None       # 마지막 …/status 메시지: "online" · "offline" · 아직 못 받음(None)
     conn_at: int | None = None    # 그 status 메시지를 받은 시각 (서버 기준 epoch ms)
     last_seen: int | None = None  # 마지막 데이터 수신 시각 (서버 기준 epoch ms)
+    shown: str | None = None      # SSE 로 마지막에 알린 상태 (바뀔 때만 다시 알린다)
 
 
 class Ingest:
@@ -48,6 +54,10 @@ class Ingest:
         self.client: mqtt.Client | None = None
         self.tasks: list[asyncio.Task] = []
         self.prefix_depth = len(config.TOPIC_PREFIX.split("/"))
+        self.hub = Hub()
+        self.engine = AlertEngine()
+        # 쓰기 연결은 하나다. 수집과 주기 작업이 동시에 트랜잭션을 열지 않도록 차례를 세운다.
+        self.db_lock = asyncio.Lock()
 
     # ── 시작 · 종료 ──────────────────────────────────────────────────────────
     async def start(self) -> None:
@@ -55,6 +65,8 @@ class Ingest:
         for row in db.load_devices(self.conn):
             self.devices[row["device_id"]] = Device(row["device_id"], row["type"], row["room"],
                                                     last_seen=row["last_seen"])
+        for row in db.load_episodes(self.conn):
+            self.engine.episodes[row["device_id"]] = Episode(bool(row["active"]), row["last_end"], row["open_since"])
         # client_id 는 브로커 안에서 유일해야 한다. 같은 ID 로 두 번 붙으면 먼저 붙은 쪽이 끊긴다.
         client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2,
                              client_id=f"bridge-{secrets.token_hex(4)}")
@@ -68,7 +80,8 @@ class Ingest:
         client.connect_async(config.MQTT_HOST, config.MQTT_PORT, keepalive=30)
         client.loop_start()
         self.client = client
-        self.tasks = [asyncio.create_task(self.consume()), asyncio.create_task(self.report())]
+        self.tasks = [asyncio.create_task(self.consume()), asyncio.create_task(self.report()),
+                      asyncio.create_task(self.tick())]
 
     async def stop(self) -> None:
         if self.client:
@@ -76,6 +89,7 @@ class Ingest:
             self.client.loop_stop()
         for task in self.tasks:
             task.cancel()
+        self.hub.close()
 
     # ── MQTT 스레드에서 실행되는 콜백 ────────────────────────────────────────
     def on_connect(self, client, userdata, flags, reason_code, properties):
@@ -141,11 +155,56 @@ class Ingest:
         if not device_rows and not reading_rows:
             return
         # sqlite3 는 블로킹이다. 이벤트 루프에서 직접 부르면 그동안 HTTP · SSE 가 전부 멈춘다.
-        inserted = await asyncio.to_thread(db.save_batch, self.conn, list(device_rows.values()), reading_rows)
-        for (device, msg, received_at), is_new in zip(accepted, inserted):
+        async with self.db_lock:
+            inserted = await asyncio.to_thread(db.save_batch, self.conn, list(device_rows.values()), reading_rows)
+        new_alerts = []
+        for (device, msg, received_at), row, is_new in zip(accepted, reading_rows, inserted):
             # 중복이어도 기기가 살아 있다는 증거이므로 수신 시각은 갱신한다
             device.last_seen = max(device.last_seen or 0, received_at)
             self.stats["stored" if is_new else "duplicate"] += 1
+            if not is_new:
+                continue          # 중복은 경보 · SSE 에 다시 쓰지 않는다
+            if device.type not in SSE_SKIP_KINDS:
+                # data 는 저장한 JSON 문자열(row[4])을 그대로 이어 붙인다
+                self.hub.publish("reading", f'{{"device_id":{json.dumps(device.device_id)},"seq":{row[1]},'
+                                            f'"ts":{row[2]},"data":{row[4]}}}')
+            alert = self.engine.on_reading(device.device_id, device.type, device.room, msg["data"], received_at)
+            if alert:
+                new_alerts.append(alert)
+        await self.flush_alerts(new_alerts)
+        self.publish_status_changes()
+
+    async def flush_alerts(self, new_alerts: list[dict]) -> None:
+        """새 경보와 바뀐 구간 상태를 저장하고, 저장된 경보를 SSE 로 알린다."""
+        episode_rows = self.engine.take_dirty()
+        if not new_alerts and not episode_rows:
+            return
+        created_at = int(time.time() * 1000)
+        async with self.db_lock:
+            items = await asyncio.to_thread(db.save_alerts, self.conn, new_alerts, episode_rows, created_at)
+        for item in items:
+            self.stats["alerts"] += 1
+            log.info("경보 %s %s %s — %s", item["alert_id"], item["type"], item["device_id"], item["message"])
+            self.hub.publish("alert", item)
+
+    def publish_status_changes(self) -> None:
+        now = int(time.time() * 1000)
+        for device in self.devices.values():
+            status = device_status(device.type, device.conn, device.conn_at, device.last_seen, now)
+            if status != device.shown:
+                device.shown = status
+                self.hub.publish("status", {"device_id": device.device_id, "status": status})
+
+    async def tick(self) -> None:
+        while True:
+            await asyncio.sleep(TICK_S)
+            try:
+                now = int(time.time() * 1000)
+                due = self.engine.on_tick(now, lambda d: (self.devices[d].type, self.devices[d].room))
+                await self.flush_alerts(due)
+                self.publish_status_changes()
+            except Exception:
+                log.exception("주기 작업 실패")
 
     def handle_status(self, parts: list[str], payload: bytes, received_at: int, device_rows: dict) -> None:
         room, kind, device_id, _ = parts

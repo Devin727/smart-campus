@@ -133,3 +133,10 @@ def test_readings_errors(client, params, code):
 def test_alerts_empty(client):
     assert get(client, "/alerts").json() == {"items": []}
     assert get(client, "/alerts", **{"from": "x"}).status_code == 422
+
+
+def test_events_needs_query_token(client):
+    assert client.get("/api/v1/events").status_code == 401
+    assert client.get("/api/v1/events", params={"token": "x.y.z"}).status_code == 401
+    # 헤더로는 인증되지 않는다 — 이 경로는 쿼리의 token 만 본다
+    assert client.get("/api/v1/events", headers={"Authorization": f"Bearer {token(client)}"}).status_code == 401

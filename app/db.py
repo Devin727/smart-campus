@@ -31,6 +31,14 @@ CREATE TABLE IF NOT EXISTS alerts (
 );
 
 CREATE INDEX IF NOT EXISTS idx_alerts_created ON alerts (created_at);
+
+-- 기기별 경보 구간 상태. 앱이 재시작돼도 같은 구간에서 경보를 또 내지 않도록 남겨 둔다.
+CREATE TABLE IF NOT EXISTS episodes (
+    device_id  TEXT PRIMARY KEY,
+    active     INTEGER NOT NULL,
+    last_end   INTEGER,
+    open_since INTEGER
+);
 """
 
 
@@ -115,3 +123,30 @@ def select_alerts(conn: sqlite3.Connection, frm: int | None, to: int | None) -> 
         args.append(to)
     sql = f"SELECT id, type, device_id, room, started_at, created_at, message FROM alerts WHERE {' AND '.join(where)} ORDER BY id"
     return conn.execute(sql, args).fetchall()
+
+
+def load_episodes(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    return conn.execute("SELECT device_id, active, last_end, open_since FROM episodes").fetchall()
+
+
+def save_alerts(conn: sqlite3.Connection, alerts: list[dict], episodes: list[tuple], created_at: int) -> list[dict]:
+    """새 경보와 구간 상태를 트랜잭션 하나로 저장하고, /alerts 응답 형식의 항목을 돌려준다."""
+    items = []
+    with conn:
+        for a in alerts:
+            cur = conn.execute(
+                "INSERT INTO alerts (type, device_id, room, started_at, created_at, message) VALUES (?, ?, ?, ?, ?, ?)",
+                (a["type"], a["device_id"], a["room"], a["started_at"], created_at, a["message"]),
+            )
+            items.append({"alert_id": f"a-{cur.lastrowid}", "type": a["type"], "device_id": a["device_id"],
+                          "room": a["room"], "started_at": a["started_at"], "created_at": created_at,
+                          "message": a["message"]})
+        conn.executemany(
+            """
+            INSERT INTO episodes (device_id, active, last_end, open_since) VALUES (?, ?, ?, ?)
+            ON CONFLICT (device_id) DO UPDATE SET
+                active = excluded.active, last_end = excluded.last_end, open_since = excluded.open_since
+            """,
+            episodes,
+        )
+    return items

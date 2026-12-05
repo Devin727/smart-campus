@@ -7,6 +7,7 @@ import time
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 import auth
@@ -114,3 +115,19 @@ def alerts(conn: DB, user: auth.User,
            frm: Annotated[int | None, Query(alias="from", ge=0)] = None,
            to: EpochMs = None) -> dict:
     return {"items": [alert_item(r) for r in db.select_alerts(conn, frm, to)]}
+
+
+# ── 실시간 (SSE) ─────────────────────────────────────────────────────────────
+@router.get("/events")
+async def events(request: Request, token: Annotated[str | None, Query(max_length=2048)] = None) -> StreamingResponse:
+    # 브라우저 EventSource 는 Authorization 헤더를 붙일 수 없어서 이 경로만 쿼리로 토큰을 받는다.
+    # URL 은 로그에 남기 쉬우므로 접근 로그에서는 토큰을 가린다 (main.py).
+    if not token:
+        raise auth.unauthorized()
+    auth.read_token(token)
+    return StreamingResponse(
+        request.app.state.ingest.hub.stream(),
+        media_type="text/event-stream",
+        # 중간 장비가 모아서 보내거나 캐시하지 않도록 한다
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )

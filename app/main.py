@@ -4,6 +4,7 @@
 API 라우트를 먼저 등록하고, 정적 파일은 맨 마지막에 mount 한다.
 """
 import logging
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -16,6 +17,19 @@ import db
 from ingest import Ingest
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+
+
+class HideToken(logging.Filter):
+    """접근 로그의 URL 에서 ?token=<JWT> 를 가린다. SSE 는 토큰을 쿼리로 받기 때문이다."""
+    pattern = re.compile(r"(token=)[^&\s]+")
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple(self.pattern.sub(r"\1***", a) if isinstance(a, str) else a for a in record.args)
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(HideToken())
 
 
 @asynccontextmanager
