@@ -4,9 +4,9 @@ import binascii
 import json
 import sqlite3
 import time
-from typing import Annotated
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -115,6 +115,26 @@ def alerts(conn: DB, user: auth.User,
            frm: Annotated[int | None, Query(alias="from", ge=0)] = None,
            to: EpochMs = None) -> dict:
     return {"items": [alert_item(r) for r in db.select_alerts(conn, frm, to)]}
+
+
+# ── 제어 ─────────────────────────────────────────────────────────────────────
+class CommandBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["on", "off"]
+
+
+@router.post("/devices/{device_id}/commands")
+async def command(
+    device_id: str, body: CommandBody, request: Request, user: auth.Manager,
+    idempotency_key: Annotated[str | None, Header(min_length=1, max_length=200)] = None,
+) -> dict:
+    ingest = request.app.state.ingest
+    device = ingest.devices.get(device_id)
+    if device is None:
+        raise HTTPException(404, "없는 기기입니다.")
+    if device.type != "vent":
+        raise HTTPException(422, "제어할 수 있는 기기(vent)가 아닙니다.")
+    return await ingest.commands.send(device, body.action, idempotency_key)
 
 
 # ── 실시간 (SSE) ─────────────────────────────────────────────────────────────

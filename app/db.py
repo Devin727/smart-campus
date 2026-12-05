@@ -32,6 +32,19 @@ CREATE TABLE IF NOT EXISTS alerts (
 
 CREATE INDEX IF NOT EXISTS idx_alerts_created ON alerts (created_at);
 
+-- 제어 명령 기록. Idempotency-Key 재요청에 같은 응답을 돌려주는 근거다.
+CREATE TABLE IF NOT EXISTS commands (
+    cmd_id     TEXT PRIMARY KEY,
+    idem_key   TEXT,
+    device_id  TEXT    NOT NULL,
+    action     TEXT    NOT NULL,
+    result     TEXT    NOT NULL,
+    state      TEXT,
+    created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_commands_key ON commands (device_id, idem_key, created_at);
+
 -- 기기별 경보 구간 상태. 앱이 재시작돼도 같은 구간에서 경보를 또 내지 않도록 남겨 둔다.
 CREATE TABLE IF NOT EXISTS episodes (
     device_id  TEXT PRIMARY KEY,
@@ -150,3 +163,23 @@ def save_alerts(conn: sqlite3.Connection, alerts: list[dict], episodes: list[tup
             episodes,
         )
     return items
+
+
+def save_command(conn: sqlite3.Connection, cmd_id: str, key: str | None, device_id: str, action: str,
+                 result: str, state: str | None, created_at: int) -> None:
+    with conn:
+        conn.execute(
+            "INSERT INTO commands (cmd_id, idem_key, device_id, action, result, state, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (cmd_id, key, device_id, action, result, state, created_at),
+        )
+
+
+def find_command(conn: sqlite3.Connection, device_id: str, key: str, since: int) -> sqlite3.Row | None:
+    return conn.execute(
+        """
+        SELECT cmd_id, action, result, state FROM commands
+        WHERE device_id = ? AND idem_key = ? AND created_at >= ?
+        ORDER BY created_at DESC LIMIT 1
+        """,
+        (device_id, key, since),
+    ).fetchone()

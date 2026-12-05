@@ -21,6 +21,7 @@ import paho.mqtt.client as mqtt
 import config
 import db
 from alerts import AlertEngine, Episode
+from commands import Commands
 from sse import Hub
 from status import device_status
 from validation import Invalid, parse_reading
@@ -41,6 +42,9 @@ class Device:
     conn: str | None = None       # 마지막 …/status 메시지: "online" · "offline" · 아직 못 받음(None)
     conn_at: int | None = None    # 그 status 메시지를 받은 시각 (서버 기준 epoch ms)
     last_seen: int | None = None  # 마지막 데이터 수신 시각 (서버 기준 epoch ms)
+    state: str | None = None      # vent 전용: 데이터 토픽으로 확인한 마지막 on/off
+    state_at: int | None = None   # 그 데이터를 받은 시각
+    last_cmd: str | None = None   # vent 전용: 기기가 마지막으로 적용했다고 알린 cmd_id
     shown: str | None = None      # SSE 로 마지막에 알린 상태 (바뀔 때만 다시 알린다)
 
 
@@ -58,6 +62,12 @@ class Ingest:
         self.engine = AlertEngine()
         # 쓰기 연결은 하나다. 수집과 주기 작업이 동시에 트랜잭션을 열지 않도록 차례를 세운다.
         self.db_lock = asyncio.Lock()
+        self.commands = Commands(self)
+
+    async def db_call(self, fn, *args):
+        """쓰기 연결을 쓰는 DB 함수를 작업 스레드에서 차례대로 실행한다."""
+        async with self.db_lock:
+            return await asyncio.to_thread(fn, self.conn, *args)
 
     # ── 시작 · 종료 ──────────────────────────────────────────────────────────
     async def start(self) -> None:
@@ -150,8 +160,11 @@ class Ingest:
                 reading_rows.append((device_id, int(msg["seq"]), int(msg["ts"]), received_at,
                                      json.dumps(msg["data"], ensure_ascii=False, separators=(",", ":"))))
                 accepted.append((device, msg, received_at))
+            elif len(parts) == 4 and parts[3] == "ack":
+                self.stats["ack"] += 1
+                self.commands.on_ack(payload)
             else:
-                self.stats["other_topic"] += 1                 # cmd · ack 등 — 제어 단계에서 처리
+                self.stats["other_topic"] += 1                 # 내가 보낸 cmd 가 되돌아온 것 등
         if not device_rows and not reading_rows:
             return
         # sqlite3 는 블로킹이다. 이벤트 루프에서 직접 부르면 그동안 HTTP · SSE 가 전부 멈춘다.
@@ -162,6 +175,9 @@ class Ingest:
             # 중복이어도 기기가 살아 있다는 증거이므로 수신 시각은 갱신한다
             device.last_seen = max(device.last_seen or 0, received_at)
             self.stats["stored" if is_new else "duplicate"] += 1
+            if device.type == "vent" and received_at >= (device.state_at or 0):
+                device.state, device.state_at = msg["data"].get("state"), received_at
+                device.last_cmd = msg["data"].get("last_cmd")
             if not is_new:
                 continue          # 중복은 경보 · SSE 에 다시 쓰지 않는다
             if device.type not in SSE_SKIP_KINDS:

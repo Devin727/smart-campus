@@ -31,7 +31,7 @@ T0 = 1_795_000_000_000
 def client():
     conn = db.connect(config.DB_PATH)
     rows = [("co2-01", seq, T0 + seq, T0 + seq * 1000, json.dumps({"co2": 800 + seq})) for seq in range(1, N + 1)]
-    db.save_batch(conn, [("co2-01", "co2", "roomA"), ("door-01", "door", "roomB")], rows)
+    db.save_batch(conn, [("co2-01", "co2", "roomA"), ("door-01", "door", "roomB"), ("vent-01", "vent", "roomA")], rows)
     conn.close()
     with TestClient(main.app) as c:
         c.app.state.ingest.devices["co2-01"].last_seen = int(time.time() * 1000)
@@ -84,7 +84,7 @@ def test_token_required(client, path):
 
 def test_devices(client):
     items = get(client, "/devices").json()
-    assert [d["device_id"] for d in items] == ["co2-01", "door-01"]
+    assert [d["device_id"] for d in items] == ["co2-01", "door-01", "vent-01"]
     assert items[0] == {"device_id": "co2-01", "type": "co2", "room": "roomA", "status": "online",
                         "last_seen": items[0]["last_seen"]}
     assert items[1]["last_seen"] is None and items[1]["status"] == "online"   # 데이터가 없어도 목록에 나온다
@@ -140,3 +140,28 @@ def test_events_needs_query_token(client):
     assert client.get("/api/v1/events", params={"token": "x.y.z"}).status_code == 401
     # 헤더로는 인증되지 않는다 — 이 경로는 쿼리의 token 만 본다
     assert client.get("/api/v1/events", headers={"Authorization": f"Bearer {token(client)}"}).status_code == 401
+
+
+def post_cmd(client, device_id, body, name="manager", key=None):
+    headers = {"Authorization": f"Bearer {token(client, name)}"}
+    if key:
+        headers["Idempotency-Key"] = key
+    return client.post(f"/api/v1/devices/{device_id}/commands", json=body, headers=headers)
+
+
+def test_command_permissions_and_validation(client):
+    assert client.post("/api/v1/devices/vent-01/commands", json={"action": "on"}).status_code == 401
+    assert post_cmd(client, "vent-01", {"action": "on"}, name="viewer").status_code == 403
+    assert post_cmd(client, "nope-99", {"action": "on"}).status_code == 404
+    assert post_cmd(client, "co2-01", {"action": "on"}).status_code == 422       # vent 가 아니다
+    assert post_cmd(client, "vent-01", {"action": "toggle"}).status_code == 422
+    assert post_cmd(client, "vent-01", {}).status_code == 422
+
+
+def test_command_failed_is_replayed_for_same_key(client):
+    # 브로커가 없으므로 결과는 failed 다. 같은 key 로 다시 보내면 cmd_id 까지 같은 응답이 와야 한다.
+    first = post_cmd(client, "vent-01", {"action": "on"}, key="k-1")
+    assert first.status_code == 200 and first.json()["result"] == "failed"
+    assert set(first.json()) == {"cmd_id", "result", "state"}
+    assert post_cmd(client, "vent-01", {"action": "on"}, key="k-1").json() == first.json()
+    assert post_cmd(client, "vent-01", {"action": "on"}, key="k-2").json()["cmd_id"] != first.json()["cmd_id"]
