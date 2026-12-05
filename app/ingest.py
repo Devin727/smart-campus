@@ -34,6 +34,7 @@ class Device:
     type: str
     room: str
     conn: str | None = None       # 마지막 …/status 메시지: "online" · "offline" · 아직 못 받음(None)
+    conn_at: int | None = None    # 그 status 메시지를 받은 시각 (서버 기준 epoch ms)
     last_seen: int | None = None  # 마지막 데이터 수신 시각 (서버 기준 epoch ms)
 
 
@@ -122,7 +123,7 @@ class Ingest:
             self.stats["received"] += 1
             parts = topic.split("/")[self.prefix_depth:]      # [방, 종류, 기기] + 꼬리
             if len(parts) == 4 and parts[3] == "status":
-                self.handle_status(parts, payload, device_rows)
+                self.handle_status(parts, payload, received_at, device_rows)
             elif len(parts) == 3:
                 room, kind, device_id = parts
                 try:
@@ -146,14 +147,15 @@ class Ingest:
             device.last_seen = max(device.last_seen or 0, received_at)
             self.stats["stored" if is_new else "duplicate"] += 1
 
-    def handle_status(self, parts: list[str], payload: bytes, device_rows: dict) -> None:
+    def handle_status(self, parts: list[str], payload: bytes, received_at: int, device_rows: dict) -> None:
         room, kind, device_id, _ = parts
         text = payload.decode("utf-8", errors="replace").strip()
         if text not in ("online", "offline"):
             self.stats["invalid"] += 1
             self.stats["invalid:bad_status"] += 1
             return
-        self.touch_device(device_id, kind, room, device_rows).conn = text
+        device = self.touch_device(device_id, kind, room, device_rows)
+        device.conn, device.conn_at = text, received_at
         self.stats["status"] += 1
 
     def touch_device(self, device_id: str, kind: str, room: str, device_rows: dict) -> Device:

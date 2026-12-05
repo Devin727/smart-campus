@@ -1,0 +1,116 @@
+"""REST API (CONTRACT.md 2절). 모든 경로는 /api/v1 아래에 있다."""
+import base64
+import binascii
+import json
+import sqlite3
+import time
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from pydantic import BaseModel, ConfigDict, Field
+
+import auth
+import config
+import db
+from status import device_status
+
+router = APIRouter(prefix="/api/v1")
+
+LIMIT_DEFAULT = 1000
+LIMIT_MAX = 10000
+EpochMs = Annotated[int | None, Query(ge=0)]
+
+
+def get_db():
+    conn = db.connect_read(config.DB_PATH)
+    try:
+        yield conn
+    finally:
+        conn.close()
+
+
+DB = Annotated[sqlite3.Connection, Depends(get_db)]
+
+
+# ── 인증 ─────────────────────────────────────────────────────────────────────
+class Credentials(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    username: str = Field(min_length=1, max_length=50)
+    password: str = Field(min_length=1, max_length=128)
+
+
+@router.get("/health")
+def health() -> dict:
+    return {"status": "ok"}
+
+
+@router.post("/auth/login")
+def login(body: Credentials) -> dict:
+    role = auth.check_login(body.username, body.password)
+    if role is None:
+        # 아이디가 틀렸는지 비밀번호가 틀렸는지 알려 주지 않는다
+        raise auth.unauthorized()
+    return {"access_token": auth.make_token(body.username, role), "token_type": "bearer", "role": role}
+
+
+# ── 기기 ─────────────────────────────────────────────────────────────────────
+@router.get("/devices")
+def devices(request: Request, user: auth.User) -> list[dict]:
+    now = int(time.time() * 1000)
+    known = sorted(request.app.state.ingest.devices.values(), key=lambda d: d.device_id)
+    return [{"device_id": d.device_id, "type": d.type, "room": d.room,
+             "status": device_status(d.type, d.conn, d.conn_at, d.last_seen, now),
+             "last_seen": d.last_seen} for d in known]
+
+
+# ── 측정값 ───────────────────────────────────────────────────────────────────
+def encode_cursor(seq: int) -> str:
+    return base64.urlsafe_b64encode(str(seq).encode()).decode().rstrip("=")
+
+
+def decode_cursor(cursor: str) -> int:
+    try:
+        return int(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)).decode())
+    except (ValueError, binascii.Error):
+        raise HTTPException(422, "cursor 가 올바르지 않습니다.")
+
+
+@router.get("/readings")
+def readings(
+    request: Request, conn: DB, user: auth.User,
+    device_id: Annotated[str, Query(min_length=1, max_length=100)],
+    frm: Annotated[int | None, Query(alias="from", ge=0)] = None,
+    to: EpochMs = None,
+    limit: Annotated[int, Query(ge=1)] = LIMIT_DEFAULT,
+    cursor: Annotated[str | None, Query(max_length=64)] = None,
+) -> Response:
+    if device_id not in request.app.state.ingest.devices:
+        raise HTTPException(404, "없는 기기입니다.")
+    limit = min(limit, LIMIT_MAX)
+    after_seq = decode_cursor(cursor) if cursor else None
+    # 한 건 더 읽어서 다음 페이지가 있는지 판단한다
+    rows = db.select_readings(conn, device_id, after_seq, frm, to, limit + 1)
+    page = rows[:limit]
+    next_cursor = encode_cursor(page[-1]["seq"]) if len(rows) > limit else None
+    # data 는 받은 JSON 을 문자열 그대로 저장해 뒀다. 다시 파싱하지 않고 그대로 이어 붙여
+    # 값이 바뀔 여지를 없애고(1.0 → 1 등) 큰 페이지의 변환 비용도 줄인다.
+    head = json.dumps(device_id)
+    items = ",".join(
+        f'{{"device_id":{head},"seq":{r["seq"]},"ts":{r["ts"]},"received_at":{r["received_at"]},"data":{r["data"]}}}'
+        for r in page)
+    body = f'{{"items":[{items}],"next":{json.dumps(next_cursor)}}}'
+    return Response(content=body, media_type="application/json")
+
+
+# ── 경보 ─────────────────────────────────────────────────────────────────────
+def alert_item(row: sqlite3.Row) -> dict:
+    return {"alert_id": f"a-{row['id']}", "type": row["type"], "device_id": row["device_id"],
+            "room": row["room"], "started_at": row["started_at"], "created_at": row["created_at"],
+            "message": row["message"]}
+
+
+@router.get("/alerts")
+def alerts(conn: DB, user: auth.User,
+           frm: Annotated[int | None, Query(alias="from", ge=0)] = None,
+           to: EpochMs = None) -> dict:
+    return {"items": [alert_item(r) for r in db.select_alerts(conn, frm, to)]}

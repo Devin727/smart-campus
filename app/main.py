@@ -7,9 +7,10 @@ import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import APIRouter, FastAPI
+from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
+import api
 import config
 import db
 from ingest import Ingest
@@ -28,15 +29,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Smart Campus IoT", lifespan=lifespan)
-api = APIRouter(prefix="/api/v1")
-
-
-@api.get("/health")
-def health() -> dict:
-    return {"status": "ok"}
-
-
-app.include_router(api)
+app.include_router(api.router)
 
 # "/" 에 mount 하면 그 뒤에 등록한 라우트를 가리므로 반드시 마지막에 둔다
 app.mount("/", StaticFiles(directory=Path(__file__).parent / "static", html=True), name="static")

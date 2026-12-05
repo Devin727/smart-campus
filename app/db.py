@@ -19,6 +19,18 @@ CREATE TABLE IF NOT EXISTS devices (
     type      TEXT NOT NULL,
     room      TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS alerts (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,   -- 응답에서는 "a-<id>"
+    type       TEXT    NOT NULL,
+    device_id  TEXT    NOT NULL,
+    room       TEXT    NOT NULL,
+    started_at INTEGER NOT NULL,   -- 구간이 시작된 시각 (서버 수신 시각)
+    created_at INTEGER NOT NULL,   -- 경보를 만든 시각
+    message    TEXT    NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_alerts_created ON alerts (created_at);
 """
 
 
@@ -66,3 +78,40 @@ def save_batch(conn: sqlite3.Connection, devices: list[tuple], readings: list[tu
             )
             inserted.append(cur.rowcount == 1)
     return inserted
+
+
+def connect_read(path: str) -> sqlite3.Connection:
+    """조회 전용 연결. 요청마다 하나씩 열고 닫는다 (WAL 이라 쓰기와 서로 막지 않는다)."""
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def select_readings(conn: sqlite3.Connection, device_id: str, after_seq: int | None,
+                    frm: int | None, to: int | None, limit: int) -> list[sqlite3.Row]:
+    """seq 오름차순으로 limit 건. 커서는 "이 seq 보다 뒤" 조건이라 OFFSET 과 달리 뒤 페이지도 빠르다."""
+    where, args = ["device_id = ?"], [device_id]
+    if after_seq is not None:
+        where.append("seq > ?")
+        args.append(after_seq)
+    if frm is not None:
+        where.append("received_at >= ?")
+        args.append(frm)
+    if to is not None:
+        where.append("received_at <= ?")
+        args.append(to)
+    # where 에는 위에서 고른 고정 문자열만 들어간다. 값은 전부 ? 로 바인딩한다.
+    sql = f"SELECT device_id, seq, ts, received_at, data FROM readings WHERE {' AND '.join(where)} ORDER BY seq LIMIT ?"
+    return conn.execute(sql, (*args, limit)).fetchall()
+
+
+def select_alerts(conn: sqlite3.Connection, frm: int | None, to: int | None) -> list[sqlite3.Row]:
+    where, args = ["1 = 1"], []
+    if frm is not None:
+        where.append("created_at >= ?")
+        args.append(frm)
+    if to is not None:
+        where.append("created_at <= ?")
+        args.append(to)
+    sql = f"SELECT id, type, device_id, room, started_at, created_at, message FROM alerts WHERE {' AND '.join(where)} ORDER BY id"
+    return conn.execute(sql, args).fetchall()

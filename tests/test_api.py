@@ -1,0 +1,135 @@
+"""REST 계약(CONTRACT.md 1 · 2절) 테스트. 브로커 없이 임시 DB 로 돌린다."""
+import json
+import os
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app"))
+
+os.environ["DB_PATH"] = str(Path(tempfile.mkdtemp()) / "test.db")
+os.environ["VIEWER_PW"] = "viewer-pass"
+os.environ["MANAGER_PW"] = "manager-pass"
+os.environ["MQTT_HOST"] = "127.0.0.1"
+os.environ["MQTT_PORT"] = "1"          # 아무도 듣지 않는 포트 — 접속은 실패하고 앱은 그대로 뜬다
+
+import jwt  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+
+import config  # noqa: E402
+import db  # noqa: E402
+import main  # noqa: E402
+
+N = 12
+T0 = 1_795_000_000_000
+
+
+@pytest.fixture(scope="module")
+def client():
+    conn = db.connect(config.DB_PATH)
+    rows = [("co2-01", seq, T0 + seq, T0 + seq * 1000, json.dumps({"co2": 800 + seq})) for seq in range(1, N + 1)]
+    db.save_batch(conn, [("co2-01", "co2", "roomA"), ("door-01", "door", "roomB")], rows)
+    conn.close()
+    with TestClient(main.app) as c:
+        c.app.state.ingest.devices["co2-01"].last_seen = int(time.time() * 1000)
+        yield c
+
+
+def token(client, name="viewer"):
+    r = client.post("/api/v1/auth/login", json={"username": name, "password": f"{name}-pass"})
+    assert r.status_code == 200
+    return r.json()["access_token"]
+
+
+def get(client, path, **params):
+    return client.get(f"/api/v1{path}", params=params, headers={"Authorization": f"Bearer {token(client)}"})
+
+
+def test_health(client):
+    r = client.get("/api/v1/health")
+    assert (r.status_code, r.json()) == (200, {"status": "ok"})
+
+
+@pytest.mark.parametrize("name", ["viewer", "manager"])
+def test_login(client, name):
+    body = client.post("/api/v1/auth/login", json={"username": name, "password": f"{name}-pass"}).json()
+    assert body["token_type"] == "bearer" and body["role"] == name
+    claims = jwt.decode(body["access_token"], config.JWT_SECRET, algorithms=["HS256"])
+    assert claims["sub"] == name and claims["role"] == name and claims["exp"] > time.time()
+
+
+@pytest.mark.parametrize("body, code", [
+    ({"username": "viewer", "password": "wrong"}, 401),
+    ({"username": "nobody", "password": "viewer-pass"}, 401),
+    ({"username": "viewer"}, 422),
+    ({"username": "viewer", "password": ""}, 422),
+])
+def test_login_rejected(client, body, code):
+    assert client.post("/api/v1/auth/login", json=body).status_code == code
+
+
+@pytest.mark.parametrize("path", ["/devices", "/readings?device_id=co2-01", "/alerts"])
+def test_token_required(client, path):
+    assert client.get(f"/api/v1{path}").status_code == 401
+    assert client.get(f"/api/v1{path}", headers={"Authorization": "Bearer x.y.z"}).status_code == 401
+    forged = jwt.encode({"sub": "manager", "role": "manager", "exp": time.time() + 60}, "k" * 32, algorithm="HS256")
+    assert client.get(f"/api/v1{path}", headers={"Authorization": f"Bearer {forged}"}).status_code == 401
+    expired = jwt.encode({"sub": "viewer", "role": "viewer", "exp": time.time() - 60}, config.JWT_SECRET,
+                         algorithm="HS256")
+    assert client.get(f"/api/v1{path}", headers={"Authorization": f"Bearer {expired}"}).status_code == 401
+
+
+def test_devices(client):
+    items = get(client, "/devices").json()
+    assert [d["device_id"] for d in items] == ["co2-01", "door-01"]
+    assert items[0] == {"device_id": "co2-01", "type": "co2", "room": "roomA", "status": "online",
+                        "last_seen": items[0]["last_seen"]}
+    assert items[1]["last_seen"] is None and items[1]["status"] == "online"   # 데이터가 없어도 목록에 나온다
+
+
+def test_readings_pages(client):
+    seen, cursor = [], None
+    for _ in range(10):
+        params = {"device_id": "co2-01", "limit": 5}
+        if cursor:
+            params["cursor"] = cursor
+        body = get(client, "/readings", **params).json()
+        assert len(body["items"]) <= 5
+        seen += [i["seq"] for i in body["items"]]
+        cursor = body["next"]
+        if cursor is None:
+            break
+    assert seen == list(range(1, N + 1))
+
+
+def test_readings_item_and_range(client):
+    body = get(client, "/readings", device_id="co2-01").json()
+    assert body["next"] is None and len(body["items"]) == N
+    assert body["items"][0] == {"device_id": "co2-01", "seq": 1, "ts": T0 + 1, "received_at": T0 + 1000,
+                                "data": {"co2": 801}}
+    ranged = get(client, "/readings", **{"device_id": "co2-01", "from": T0 + 3000, "to": T0 + 5000}).json()
+    assert [i["seq"] for i in ranged["items"]] == [3, 4, 5]
+    exact = get(client, "/readings", device_id="co2-01", limit=N).json()
+    assert exact["next"] is None                      # 딱 맞게 끝나면 빈 다음 페이지를 만들지 않는다
+    assert len(get(client, "/readings", device_id="co2-01", limit=99999).json()["items"]) == N
+
+
+@pytest.mark.parametrize("params, code", [
+    ({}, 422),
+    ({"device_id": "nope-99"}, 404),
+    ({"device_id": "co2-01", "limit": 0}, 422),
+    ({"device_id": "co2-01", "limit": "abc"}, 422),
+    ({"device_id": "co2-01", "from": "yesterday"}, 422),
+    ({"device_id": "co2-01", "cursor": "!!!"}, 422),
+])
+def test_readings_errors(client, params, code):
+    r = get(client, "/readings", **params)
+    assert r.status_code == code and isinstance(r.json(), dict)
+
+
+def test_alerts_empty(client):
+    assert get(client, "/alerts").json() == {"items": []}
+    assert get(client, "/alerts", **{"from": "x"}).status_code == 422
