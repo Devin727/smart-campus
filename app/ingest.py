@@ -239,6 +239,8 @@ class Ingest:
         if device is None:
             device = self.devices[device_id] = Device(device_id, kind, room)
             device_rows[device_id] = (device_id, kind, room)
+        elif device.type == kind and device.room.lower() == room.lower():
+            pass      # 대소문자만 다른 방 이름은 기기 쪽 표기 실수로 보고 처음 등록한 이름을 유지한다
         elif (device.type, device.room) != (kind, room):
             device.type, device.room = kind, room
             device_rows[device_id] = (device_id, kind, room)
