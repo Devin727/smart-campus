@@ -1,0 +1,174 @@
+"""수집 파이프라인: MQTT 구독 → 검증 → 중복 제거 → SQLite 저장.
+
+    MQTT 스레드(paho)                     이벤트 루프(asyncio)              작업 스레드
+    on_message ──call_soon_threadsafe──▶ queue ──▶ consume() ──to_thread──▶ db.save_batch
+    (받은 시각만 찍고 바로 넘긴다)                  (검증 · 묶기)               (트랜잭션 1개)
+
+paho 콜백은 별도 스레드에서 실행된다. asyncio 큐는 스레드에 안전하지 않으므로
+직접 넣지 않고 loop.call_soon_threadsafe 로 이벤트 루프에 넘긴다.
+"""
+import asyncio
+import json
+import logging
+import secrets
+import sqlite3
+import time
+from collections import Counter
+from dataclasses import dataclass
+
+import paho.mqtt.client as mqtt
+
+import config
+import db
+from validation import Invalid, parse_reading
+
+log = logging.getLogger("ingest")
+
+BATCH_MAX = 500          # 한 트랜잭션에 묶는 최대 메시지 수 (폭주 때 커밋 횟수를 줄인다)
+STATS_EVERY_S = 30       # 통계 로그 주기
+
+
+@dataclass
+class Device:
+    device_id: str
+    type: str
+    room: str
+    conn: str | None = None       # 마지막 …/status 메시지: "online" · "offline" · 아직 못 받음(None)
+    last_seen: int | None = None  # 마지막 데이터 수신 시각 (서버 기준 epoch ms)
+
+
+class Ingest:
+    def __init__(self, conn: sqlite3.Connection):
+        self.conn = conn
+        self.devices: dict[str, Device] = {}
+        self.stats: Counter = Counter()
+        self.queue: asyncio.Queue = asyncio.Queue()
+        self.loop: asyncio.AbstractEventLoop | None = None
+        self.client: mqtt.Client | None = None
+        self.tasks: list[asyncio.Task] = []
+        self.prefix_depth = len(config.TOPIC_PREFIX.split("/"))
+
+    # ── 시작 · 종료 ──────────────────────────────────────────────────────────
+    async def start(self) -> None:
+        self.loop = asyncio.get_running_loop()
+        for row in db.load_devices(self.conn):
+            self.devices[row["device_id"]] = Device(row["device_id"], row["type"], row["room"],
+                                                    last_seen=row["last_seen"])
+        # client_id 는 브로커 안에서 유일해야 한다. 같은 ID 로 두 번 붙으면 먼저 붙은 쪽이 끊긴다.
+        client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2,
+                             client_id=f"bridge-{secrets.token_hex(4)}")
+        client.username_pw_set(config.MQTT_USER, config.MQTT_PW)
+        client.on_connect = self.on_connect
+        client.on_disconnect = self.on_disconnect
+        client.on_subscribe = self.on_subscribe
+        client.on_message = self.on_message
+        client.reconnect_delay_set(min_delay=1, max_delay=30)
+        # connect_async: 브로커가 아직 안 떠 있어도 앱은 시작하고, 네트워크 스레드가 계속 재시도한다
+        client.connect_async(config.MQTT_HOST, config.MQTT_PORT, keepalive=30)
+        client.loop_start()
+        self.client = client
+        self.tasks = [asyncio.create_task(self.consume()), asyncio.create_task(self.report())]
+
+    async def stop(self) -> None:
+        if self.client:
+            self.client.disconnect()
+            self.client.loop_stop()
+        for task in self.tasks:
+            task.cancel()
+
+    # ── MQTT 스레드에서 실행되는 콜백 ────────────────────────────────────────
+    def on_connect(self, client, userdata, flags, reason_code, properties):
+        if reason_code.is_failure:
+            log.error("브로커 접속 거부: %s (계정 · 비밀번호 확인)", reason_code)
+            return
+        log.info("브로커 접속: %s:%s", config.MQTT_HOST, config.MQTT_PORT)
+        # 구독은 반드시 여기서 한다. 브로커가 재시작돼 다시 붙었을 때 자동으로 재구독된다.
+        # 실제 QoS = min(발행 QoS, 구독 QoS) 이므로 1 로 구독해야 door · vent · status 가 QoS 1 로 온다.
+        client.subscribe(f"{config.TOPIC_PREFIX}/#", qos=1)
+
+    def on_subscribe(self, client, userdata, mid, reason_codes, properties):
+        # ACL 에 막힌 구독은 예외 없이 조용히 실패하므로 SUBACK 결과를 직접 확인한다
+        for code in reason_codes:
+            if code.is_failure:
+                log.error("구독 거부: %s (브로커 ACL 확인)", code)
+            else:
+                log.info("구독 완료: %s/# (%s)", config.TOPIC_PREFIX, code)
+
+    def on_disconnect(self, client, userdata, flags, reason_code, properties):
+        log.warning("브로커 연결 끊김: %s — 자동 재접속 시도", reason_code)
+
+    def on_message(self, client, userdata, msg):
+        # 판정 기준 시각은 기기의 ts 가 아니라 서버가 받은 시각이다. 가능한 한 일찍 찍는다.
+        received_at = int(time.time() * 1000)
+        self.loop.call_soon_threadsafe(self.queue.put_nowait, (msg.topic, msg.payload, received_at))
+
+    # ── 이벤트 루프에서 실행 ─────────────────────────────────────────────────
+    async def consume(self) -> None:
+        while True:
+            batch = [await self.queue.get()]
+            while len(batch) < BATCH_MAX and not self.queue.empty():
+                batch.append(self.queue.get_nowait())
+            try:
+                await self.handle_batch(batch)
+            except Exception:
+                # 한 묶음이 실패해도 수집은 계속돼야 한다
+                log.exception("묶음 처리 실패 (%d건)", len(batch))
+
+    async def handle_batch(self, batch: list[tuple]) -> None:
+        device_rows: dict[str, tuple] = {}
+        reading_rows: list[tuple] = []
+        accepted: list[tuple] = []          # (Device, msg, received_at) — reading_rows 와 같은 순서
+        for topic, payload, received_at in batch:
+            self.stats["received"] += 1
+            parts = topic.split("/")[self.prefix_depth:]      # [방, 종류, 기기] + 꼬리
+            if len(parts) == 4 and parts[3] == "status":
+                self.handle_status(parts, payload, device_rows)
+            elif len(parts) == 3:
+                room, kind, device_id = parts
+                try:
+                    msg = parse_reading(kind, payload)
+                except Invalid as e:
+                    self.stats["invalid"] += 1
+                    self.stats[f"invalid:{e.args[0]}"] += 1
+                    continue
+                device = self.touch_device(device_id, kind, room, device_rows)
+                reading_rows.append((device_id, int(msg["seq"]), int(msg["ts"]), received_at,
+                                     json.dumps(msg["data"], ensure_ascii=False, separators=(",", ":"))))
+                accepted.append((device, msg, received_at))
+            else:
+                self.stats["other_topic"] += 1                 # cmd · ack 등 — 제어 단계에서 처리
+        if not device_rows and not reading_rows:
+            return
+        # sqlite3 는 블로킹이다. 이벤트 루프에서 직접 부르면 그동안 HTTP · SSE 가 전부 멈춘다.
+        inserted = await asyncio.to_thread(db.save_batch, self.conn, list(device_rows.values()), reading_rows)
+        for (device, msg, received_at), is_new in zip(accepted, inserted):
+            # 중복이어도 기기가 살아 있다는 증거이므로 수신 시각은 갱신한다
+            device.last_seen = max(device.last_seen or 0, received_at)
+            self.stats["stored" if is_new else "duplicate"] += 1
+
+    def handle_status(self, parts: list[str], payload: bytes, device_rows: dict) -> None:
+        room, kind, device_id, _ = parts
+        text = payload.decode("utf-8", errors="replace").strip()
+        if text not in ("online", "offline"):
+            self.stats["invalid"] += 1
+            self.stats["invalid:bad_status"] += 1
+            return
+        self.touch_device(device_id, kind, room, device_rows).conn = text
+        self.stats["status"] += 1
+
+    def touch_device(self, device_id: str, kind: str, room: str, device_rows: dict) -> Device:
+        """기기를 목록에 올린다. 방 · 종류는 코드에 적지 않고 토픽에서 읽은 값을 쓴다."""
+        device = self.devices.get(device_id)
+        if device is None:
+            device = self.devices[device_id] = Device(device_id, kind, room)
+            device_rows[device_id] = (device_id, kind, room)
+        elif (device.type, device.room) != (kind, room):
+            device.type, device.room = kind, room
+            device_rows[device_id] = (device_id, kind, room)
+        return device
+
+    async def report(self) -> None:
+        while True:
+            await asyncio.sleep(STATS_EVERY_S)
+            log.info("통계 %s 대기열=%d 기기=%d", dict(sorted(self.stats.items())),
+                     self.queue.qsize(), len(self.devices))
