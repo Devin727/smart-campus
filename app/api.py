@@ -64,6 +64,18 @@ def devices(request: Request, user: auth.User) -> list[dict]:
              "last_seen": d.last_seen} for d in known]
 
 
+# ── 화면 전용 (계약 밖의 추가 API) ───────────────────────────────────────────
+@router.get("/meta")
+def meta(user: auth.User) -> dict:
+    return {"student_id": config.STUDENT_ID, "topic_prefix": config.TOPIC_PREFIX,
+            "username": user["username"], "role": user["role"]}
+
+
+@router.get("/latest")
+def latest(request: Request, user: auth.User) -> list[dict]:
+    """기기별 최신값. /readings 는 seq 오름차순이라 "지금 값" 을 얻기 어려워서 따로 둔다."""
+    return [d.latest for d in request.app.state.ingest.devices.values() if d.latest]
+
 # ── 측정값 ───────────────────────────────────────────────────────────────────
 def encode_cursor(seq: int) -> str:
     return base64.urlsafe_b64encode(str(seq).encode()).decode().rstrip("=")

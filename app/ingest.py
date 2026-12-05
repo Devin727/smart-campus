@@ -20,7 +20,7 @@ import paho.mqtt.client as mqtt
 
 import config
 import db
-from alerts import AlertEngine, Episode
+from alerts import AlertEngine, Episode, peak_g
 from commands import Commands
 from sse import Hub
 from status import device_status
@@ -45,6 +45,7 @@ class Device:
     state: str | None = None      # vent 전용: 데이터 토픽으로 확인한 마지막 on/off
     state_at: int | None = None   # 그 데이터를 받은 시각
     last_cmd: str | None = None   # vent 전용: 기기가 마지막으로 적용했다고 알린 cmd_id
+    latest: dict | None = None    # 화면용 최신값 (seq · ts · received_at · data). imu 는 요약만 둔다
     shown: str | None = None      # SSE 로 마지막에 알린 상태 (바뀔 때만 다시 알린다)
 
 
@@ -180,6 +181,10 @@ class Ingest:
                 device.last_cmd = msg["data"].get("last_cmd")
             if not is_new:
                 continue          # 중복은 경보 · SSE 에 다시 쓰지 않는다
+            if received_at >= (device.latest or {}).get("received_at", 0):
+                data = msg["data"] if device.type != "imu" else {"peak_g": round(peak_g(msg["data"]), 2)}
+                device.latest = {"device_id": device.device_id, "seq": row[1], "ts": row[2],
+                                 "received_at": received_at, "data": data}
             if device.type not in SSE_SKIP_KINDS:
                 # data 는 저장한 JSON 문자열(row[4])을 그대로 이어 붙인다
                 self.hub.publish("reading", f'{{"device_id":{json.dumps(device.device_id)},"seq":{row[1]},'

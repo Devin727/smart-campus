@@ -13,6 +13,9 @@ TOPIC_PREFIX = os.getenv("TOPIC_PREFIX", "inu/s96cf").strip("/")
 
 DB_PATH = os.getenv("DB_PATH", "campus.db")
 
+# 화면 머리말에 보여 줄 학번 (캡처에서 누구의 스택인지 드러나게)
+STUDENT_ID = os.getenv("STUDENT_ID", "")
+
 # 로그인 계정 (역할 = 사용자 이름). 비밀번호는 compose.yaml 이 넣어 준다.
 ACCOUNTS = {
     "viewer": os.getenv("VIEWER_PW", ""),
