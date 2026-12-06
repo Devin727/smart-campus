@@ -1,10 +1,10 @@
 /* 스마트 캠퍼스 관제 — 어두운 바탕, 한 단계 밝은 카드, 굵은 숫자, 파란 강조색 */
 :root {
   color-scheme: dark;
-  --bg: #101013;
-  --card: #1b1b21;
-  --card-2: #26262e;
-  --line: #2f2f38;
+  --bg: #0d1220;
+  --card: #1c2130;
+  --card-2: #272d3d;
+  --line: #303748;
   --text: #f4f4f5;
   --text-2: #c3c3c9;
   --text-3: #8b8b94;
@@ -16,7 +16,7 @@
   --orange-weak: rgba(255, 168, 38, .16);
   --red: #ff5a67;
   --red-weak: rgba(255, 90, 103, .16);
-  --gray-weak: #26262e;
+  --gray-weak: #272d3d;
   --radius: 24px;
   --shadow: 0 0 0 1px rgba(255, 255, 255, .03);
 }
@@ -62,7 +62,7 @@ em { font-style: normal; color: var(--text-3); font-weight: 500; }
 .dot.off { background: #6b6b75; }
 .dot.danger { background: var(--red); }
 .chip.live.on .dot { background: var(--green); animation: pulse 1.6s infinite; }
-.chip.live.down .dot { background: var(--red); }
+.chip.live.down .dot { background: var(--text-3); }
 @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(3, 178, 108, .45); } 100% { box-shadow: 0 0 0 8px rgba(3, 178, 108, 0); } }
 
 .badge { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 8px; font-size: 13px; font-weight: 600; }
@@ -82,7 +82,7 @@ em { font-style: normal; color: var(--text-3); font-weight: 500; }
   width: 100%; font: inherit; font-size: 17px; padding: 14px 16px; border-radius: 14px;
   border: 1.5px solid transparent; background: var(--gray-weak); color: var(--text); transition: border .15s, background .15s;
 }
-.field input:focus { outline: 0; border-color: var(--blue); background: #2f2f38; }
+.field input:focus { outline: 0; border-color: var(--blue); background: #303748; }
 .form-error { color: var(--red); font-size: 14px; min-height: 22px; margin-bottom: 8px; }
 .login-hint { color: var(--text-3); font-size: 13px; text-align: center; margin-top: 16px; }
 
@@ -106,7 +106,7 @@ em { font-style: normal; color: var(--text-3); font-weight: 500; }
 .tile-value { font-size: 34px; font-weight: 800; letter-spacing: -.03em; font-variant-numeric: tabular-nums; line-height: 1.2; }
 .tile-value small { font-size: 16px; color: var(--text-3); font-weight: 600; margin-left: 6px; }
 .tile-value.warn.has { color: var(--orange); }
-.tile-value.danger.has { color: var(--red); }
+.tile-value.danger.has { color: var(--text-2); }   /* 빨강은 경보에만 쓴다 */
 .tile-sub { color: var(--text-3); font-size: 13px; }
 
 /* ── 카드 ──────────────────────────────────────────────────── */
@@ -123,12 +123,12 @@ em { font-style: normal; color: var(--text-3); font-weight: 500; }
   appearance: none; border: 0; background: transparent; font: inherit; font-weight: 600; color: var(--text-2);
   padding: 7px 14px; border-radius: 9px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
 }
-.segmented button[aria-selected="true"] { background: #3a3a45; color: var(--text); box-shadow: 0 1px 3px rgba(0, 0, 0, .3); }
+.segmented button[aria-selected="true"] { background: #3a4256; color: var(--text); box-shadow: 0 1px 3px rgba(0, 0, 0, .3); }
 
 /* ── 3D 강의실 ──────────────────────────────────────────────── */
 .scene {
   position: relative; height: 440px; border-radius: 20px; overflow: hidden; touch-action: none; cursor: grab; user-select: none;
-  background: radial-gradient(120% 90% at 50% 0%, #2a2a33 0%, #1d1d24 55%, #15151a 100%);
+  background: radial-gradient(120% 90% at 50% 0%, #262d40 0%, #1a2031 55%, #121726 100%);
   perspective: 1500px; perspective-origin: 50% 35%;
 }
 .scene:active { cursor: grabbing; }
@@ -234,7 +234,7 @@ em { font-style: normal; color: var(--text-3); font-weight: 500; }
   appearance: none; border: 2px solid transparent; text-align: left; font: inherit; color: inherit; cursor: pointer;
   background: var(--gray-weak); border-radius: 18px; padding: 18px; display: grid; gap: 10px; transition: border .15s, background .15s;
 }
-.room:hover { background: #2f2f38; }
+.room:hover { background: #303748; }
 .room[aria-pressed="true"] { border-color: var(--blue); background: var(--blue-weak); }
 .room-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .room-name { font-size: 18px; font-weight: 800; letter-spacing: -.02em; }

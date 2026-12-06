@@ -7,3 +7,5 @@ __pycache__/
 # 브로커 계정 파일 — entrypoint.sh 가 컨테이너 안에서 만들므로 저장소에 둘 필요가 없다
 mosquitto/passwd
 mosquitto/secure/passwd
+# 앱이 만든 JWT 서명 키 (컨테이너에서는 appdata 볼륨 안에 생긴다)
+jwt.key

@@ -165,3 +165,17 @@ def test_command_failed_is_replayed_for_same_key(client):
     assert set(first.json()) == {"cmd_id", "result", "state"}
     assert post_cmd(client, "vent-01", {"action": "on"}, key="k-1").json() == first.json()
     assert post_cmd(client, "vent-01", {"action": "on"}, key="k-2").json()["cmd_id"] != first.json()["cmd_id"]
+
+
+def test_jwt_key_survives_restart(monkeypatch):
+    """키를 환경 변수로 주지 않으면 파일에 둔 키를 다시 읽는다 — 재시작해도 토큰이 살아 있다."""
+    monkeypatch.delenv("JWT_SECRET", raising=False)
+    first = config.load_jwt_secret()
+    assert len(first) >= 32
+    assert config.load_jwt_secret() == first          # 두 번째 시작: 새로 만들지 않는다
+    assert config.JWT_SECRET == first                 # import 때 만든 키와 같은 파일
+
+
+def test_jwt_key_from_env_wins(monkeypatch):
+    monkeypatch.setenv("JWT_SECRET", "x" * 40)
+    assert config.load_jwt_secret() == "x" * 40
