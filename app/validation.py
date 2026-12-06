@@ -31,6 +31,9 @@ def is_number(v) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
 
 
+INT64 = 2 ** 63
+
+
 def parse_reading(kind: str, payload: bytes) -> dict:
     """측정값 메시지를 검증해 dict 로 돌려준다. 문제가 있으면 Invalid.
 
@@ -38,7 +41,8 @@ def parse_reading(kind: str, payload: bytes) -> dict:
     """
     try:
         msg = json.loads(payload)
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        # RecursionError: 괄호를 수만 겹 중첩한 payload. 걸러 내지 않으면 같은 묶음의 정상 메시지까지 버려진다.
         raise Invalid("not_json")
     if not isinstance(msg, dict):
         raise Invalid("not_object")
@@ -48,6 +52,9 @@ def parse_reading(kind: str, payload: bytes) -> dict:
     if not is_number(msg["seq"]) or not is_number(msg["ts"]):
         raise Invalid("bad_seq_or_ts")
     if int(msg["seq"]) != msg["seq"]:
+        raise Invalid("bad_seq_or_ts")
+    # SQLite 의 INTEGER 는 64비트다. 넘는 값은 저장할 때 예외가 나 묶음 전체를 잃으므로 여기서 거른다.
+    if not (-INT64 <= msg["seq"] < INT64 and -INT64 <= msg["ts"] < INT64):
         raise Invalid("bad_seq_or_ts")
     data = msg["data"]
     if not isinstance(data, dict) or not data:

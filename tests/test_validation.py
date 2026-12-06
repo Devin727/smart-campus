@@ -58,3 +58,17 @@ def test_invalid(kind, raw, reason):
     with pytest.raises(Invalid) as e:
         parse_reading(kind, raw)
     assert e.value.args[0] == reason
+
+
+@pytest.mark.parametrize("field, value", [("seq", 2 ** 70), ("seq", -(2 ** 70)), ("ts", 2 ** 63), ("ts", 1e300)])
+def test_number_too_big_for_storage(field, value):
+    """SQLite INTEGER(64비트)에 못 넣는 seq · ts 는 버린다 — 저장 단계에서 예외가 나면 묶음 전체를 잃는다."""
+    body = {"device_id": "co2-01", "seq": 1, "ts": 1_795_000_000_000, "data": {"co2": 500}}
+    body[field] = value
+    with pytest.raises(Invalid):
+        parse_reading("co2", json.dumps(body).encode())
+
+
+def test_deeply_nested_payload_is_invalid():
+    with pytest.raises(Invalid):
+        parse_reading("co2", b"[" * 50000 + b"]" * 50000)

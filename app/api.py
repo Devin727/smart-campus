@@ -19,7 +19,9 @@ router = APIRouter(prefix="/api/v1")
 
 LIMIT_DEFAULT = 1000
 LIMIT_MAX = 10000
-EpochMs = Annotated[int | None, Query(ge=0)]
+# 상한은 SQLite INTEGER(64비트)다. 넘는 값은 쿼리에서 예외가 나 500 이 되므로 여기서 422 로 돌려보낸다.
+INT64_MAX = 2 ** 63 - 1
+EpochMs = Annotated[int | None, Query(ge=0, le=INT64_MAX)]
 
 
 def get_db():
@@ -86,7 +88,10 @@ def encode_cursor(seq: int) -> str:
 
 def decode_cursor(cursor: str) -> int:
     try:
-        return int(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)).decode())
+        seq = int(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)).decode())
+        if abs(seq) > INT64_MAX:
+            raise ValueError("cursor out of range")
+        return seq
     except (ValueError, binascii.Error):
         raise HTTPException(422, "cursor 가 올바르지 않습니다.")
 
@@ -95,7 +100,7 @@ def decode_cursor(cursor: str) -> int:
 def readings(
     request: Request, conn: DB, user: auth.User,
     device_id: Annotated[str, Query(min_length=1, max_length=100)],
-    frm: Annotated[int | None, Query(alias="from", ge=0)] = None,
+    frm: Annotated[int | None, Query(alias="from", ge=0, le=INT64_MAX)] = None,
     to: EpochMs = None,
     limit: Annotated[int, Query(ge=1)] = LIMIT_DEFAULT,
     cursor: Annotated[str | None, Query(max_length=64)] = None,
@@ -127,7 +132,7 @@ def alert_item(row: sqlite3.Row) -> dict:
 
 @router.get("/alerts")
 def alerts(conn: DB, user: auth.User,
-           frm: Annotated[int | None, Query(alias="from", ge=0)] = None,
+           frm: Annotated[int | None, Query(alias="from", ge=0, le=INT64_MAX)] = None,
            to: EpochMs = None) -> dict:
     return {"items": [alert_item(r) for r in db.select_alerts(conn, frm, to)]}
 

@@ -204,3 +204,47 @@ def test_latest_restored_after_restart(client):
     assert latest["door-01"]["data"] == {"state": "open"} and latest["door-01"]["seq"] == 3
     assert latest["co2-01"]["seq"] == N and latest["co2-01"]["data"] == {"co2": 800 + N}
     assert "vent-01" not in latest                      # 측정값이 한 번도 없던 기기는 그대로 비어 있다
+
+
+@pytest.mark.parametrize("path, params", [
+    ("/readings", {"device_id": "co2-01", "from": 10 ** 30}),
+    ("/readings", {"device_id": "co2-01", "to": 10 ** 30}),
+    ("/readings", {"device_id": "co2-01", "cursor": "MTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMA"}),   # base64("1" + "0" * 30)
+    ("/alerts", {"from": 10 ** 30}),
+    ("/alerts", {"to": 10 ** 30}),
+])
+def test_huge_numbers_are_422_not_500(client, path, params):
+    assert get(client, path, **params).status_code == 422
+
+
+def test_bad_message_does_not_sink_the_batch(client):
+    """묶음 저장이 실패하면 한 건씩 다시 처리한다 — 문제 메시지 하나가 정상 메시지를 끌고 가지 않는다."""
+    import asyncio
+    ingest = client.app.state.ingest
+    now = int(time.time() * 1000)
+    good = lambda seq: (f"{config.TOPIC_PREFIX}/roomC/co2/co2-77",
+                        json.dumps({"device_id": "co2-77", "seq": seq, "ts": now, "data": {"co2": 600}}).encode(), now)
+    real_save, calls = db.save_batch, []
+
+    def flaky(conn, devices, readings):
+        calls.append(len(readings))
+        if len(readings) > 1:
+            raise OverflowError("simulated")
+        return real_save(conn, devices, readings)
+
+    async def run():
+        db.save_batch = flaky
+        try:
+            batch = [good(1), good(2), good(3)]
+            try:
+                await ingest.handle_batch(batch)
+            except OverflowError:
+                await ingest.salvage(batch)
+        finally:
+            db.save_batch = real_save
+
+    client.portal.call(run)
+    assert calls == [3, 1, 1, 1]
+    items = get(client, "/readings", device_id="co2-77").json()["items"]
+    assert [i["seq"] for i in items] == [1, 2, 3]
+    assert "co2-77" in [d["device_id"] for d in get(client, "/devices").json()]   # 새 기기 등록도 살아남는다

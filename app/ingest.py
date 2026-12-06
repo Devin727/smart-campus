@@ -66,6 +66,7 @@ class Ingest:
         self.commands = Commands(self)
         # 앱 ↔ 브로커 연결 상태 (화면 표시용). 기기 상태 판정에는 쓰지 않는다 — 기기 상태는 계약 3절의 규칙만 따른다.
         self.broker_up = False
+        self.pending_devices: dict[str, tuple] = {}     # 아직 DB 에 못 쓴 기기 행 (device_id → 행)
         self.broker_since = int(time.time() * 1000)
 
     async def db_call(self, fn, *args):
@@ -159,9 +160,25 @@ class Ingest:
             except Exception:
                 # 한 묶음이 실패해도 수집은 계속돼야 한다
                 log.exception("묶음 처리 실패 (%d건)", len(batch))
+                if len(batch) > 1:
+                    await self.salvage(batch)
+
+    async def salvage(self, batch: list[tuple]) -> None:
+        """실패한 묶음을 한 건씩 다시 처리한다. 문제 메시지 하나 때문에 나머지를 잃지 않기 위해서다.
+
+        저장은 묶음마다 트랜잭션 하나라서, 실패한 첫 시도에서 들어간 행은 없다 (통계의 received 만 두 번 세어진다).
+        """
+        for item in batch:
+            try:
+                await self.handle_batch([item])
+            except Exception:
+                self.stats["invalid"] += 1
+                self.stats["invalid:unprocessable"] += 1
+                log.exception("메시지 1건을 버림: %s", item[0])
 
     async def handle_batch(self, batch: list[tuple]) -> None:
-        device_rows: dict[str, tuple] = {}
+        # 저장에 성공할 때까지 들고 있는다. 묶음이 실패해도 새 기기 등록이 사라지지 않게 하기 위해서다.
+        device_rows = self.pending_devices
         reading_rows: list[tuple] = []
         accepted: list[tuple] = []          # (Device, msg, received_at) — reading_rows 와 같은 순서
         for topic, payload, received_at in batch:
@@ -191,6 +208,7 @@ class Ingest:
         # sqlite3 는 블로킹이다. 이벤트 루프에서 직접 부르면 그동안 HTTP · SSE 가 전부 멈춘다.
         async with self.db_lock:
             inserted = await asyncio.to_thread(db.save_batch, self.conn, list(device_rows.values()), reading_rows)
+            device_rows.clear()
         new_alerts = []
         for (device, msg, received_at), row, is_new in zip(accepted, reading_rows, inserted):
             # 중복이어도 기기가 살아 있다는 증거이므로 수신 시각은 갱신한다

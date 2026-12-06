@@ -61,7 +61,7 @@ docker compose up -d --build
 | `app/sse.py` | SSE 허브 |
 | `app/auth.py` · `app/api.py` | 로그인 · JWT · REST 엔드포인트 |
 | `app/static/` | 대시보드 (HTML · CSS · JS, 외부 라이브러리 없음) |
-| `tests/` | 단위 테스트 86개 |
+| `tests/` | 단위 테스트 97개 |
 
 ## API
 
