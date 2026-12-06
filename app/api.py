@@ -66,9 +66,12 @@ def devices(request: Request, user: auth.User) -> list[dict]:
 
 # ── 화면 전용 (계약 밖의 추가 API) ───────────────────────────────────────────
 @router.get("/meta")
-def meta(user: auth.User) -> dict:
+def meta(request: Request, user: auth.User) -> dict:
+    ingest = request.app.state.ingest
     return {"student_id": config.STUDENT_ID, "topic_prefix": config.TOPIC_PREFIX,
-            "username": user["username"], "role": user["role"]}
+            "username": user["username"], "role": user["role"],
+            # 앱 ↔ 브로커 연결. 끊겨 있으면 화면의 값과 상태는 since 이후로 갱신되지 않은 것이다.
+            "broker": {"connected": ingest.broker_up, "since": ingest.broker_since}}
 
 
 @router.get("/latest")

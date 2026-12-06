@@ -40,6 +40,7 @@
         <span class="chip" title="내 MQTT 토픽 prefix">prefix <b id="meta-prefix">–</b></span>
         <span class="chip" title="학번">학번 <b id="meta-student">–</b></span>
         <span class="chip live" id="live-chip"><i class="dot"></i><span id="live-text">연결 중</span></span>
+        <span class="chip live" id="broker-chip" title="앱과 MQTT 브로커 사이의 연결"><i class="dot"></i><span id="broker-text">브로커 확인 중</span></span>
         <span class="clock" id="clock" title="현재 시각">–</span>
         <span class="chip role" id="meta-user">–</span>
         <button class="btn btn-ghost" id="logout" type="button">로그아웃</button>
@@ -47,6 +48,7 @@
     </header>
 
     <div class="page">
+      <p class="notice" id="broker-notice" role="status" hidden></p>
       <!-- 요약 -->
       <section class="tiles" aria-label="전체 요약">
         <div class="tile"><span class="tile-label">정상 기기</span><strong class="tile-value"><span id="sum-online">0</span><small id="sum-total">/ 0</small></strong></div>

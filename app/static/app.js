@@ -170,14 +170,33 @@ async function start(token) {
   $("meta-student").textContent = state.meta.student_id || "–";
   $("meta-user").textContent = `${state.meta.username} · ${state.role === "manager" ? "환기장치 제어" : "조회 전용"}`;
 
+  showBroker(state.meta.broker);
   await Promise.all([refreshDevices(), refreshLatest(), refreshAlerts()]);
   await loadHistory();
   connectEvents();
   state.timers = [
-    setInterval(() => { refreshDevices(); refreshLatest(); }, POLL_MS),
+    setInterval(() => { refreshDevices(); refreshLatest(); refreshBroker(); }, POLL_MS),
     setInterval(render, 1000),            // 시계 · "n초 전" 갱신
   ];
   render();
+}
+
+// 앱 ↔ 브로커 연결. 끊겨 있으면 기기 값 · 상태가 그 시각 이후로 멈춘 것이므로 화면에 밝힌다.
+// (출입문은 stale 판정이 없어서, 이 표시가 없으면 브로커가 죽어도 "정상"으로만 보인다)
+async function refreshBroker() {
+  try { showBroker((await getJson("/meta")).broker); } catch { /* 다음 주기에 다시 시도 */ }
+}
+
+function showBroker(broker) {
+  if (!broker) return;
+  const up = broker.connected;
+  $("broker-chip").className = `chip live ${up ? "on" : "warn"}`;
+  $("broker-text").textContent = up ? "브로커 연결됨" : "브로커 연결 끊김";
+  $("broker-notice").hidden = up;
+  if (!up) {
+    $("broker-notice").textContent =
+      `앱과 브로커 사이가 ${timeText(broker.since)} 부터 끊겨 있어요. 아래 값과 기기 상태는 그 뒤로 갱신되지 않았고, 환기장치 명령은 실패해요. 다시 연결을 시도하고 있어요.`;
+  }
 }
 
 async function refreshDevices() {

@@ -64,6 +64,9 @@ class Ingest:
         # 쓰기 연결은 하나다. 수집과 주기 작업이 동시에 트랜잭션을 열지 않도록 차례를 세운다.
         self.db_lock = asyncio.Lock()
         self.commands = Commands(self)
+        # 앱 ↔ 브로커 연결 상태 (화면 표시용). 기기 상태 판정에는 쓰지 않는다 — 기기 상태는 계약 3절의 규칙만 따른다.
+        self.broker_up = False
+        self.broker_since = int(time.time() * 1000)
 
     async def db_call(self, fn, *args):
         """쓰기 연결을 쓰는 DB 함수를 작업 스레드에서 차례대로 실행한다."""
@@ -76,6 +79,15 @@ class Ingest:
         for row in db.load_devices(self.conn):
             self.devices[row["device_id"]] = Device(row["device_id"], row["type"], row["room"],
                                                     last_seen=row["last_seen"])
+        for row in db.load_latest(self.conn):
+            device = self.devices.get(row["device_id"])
+            if device is None:
+                continue
+            data = json.loads(row["data"])
+            if device.type == "imu":
+                data = {"peak_g": round(peak_g(data), 2)}
+            device.latest = {"device_id": device.device_id, "seq": row["seq"], "ts": row["ts"],
+                             "received_at": row["received_at"], "data": data}
         for row in db.load_episodes(self.conn):
             self.engine.episodes[row["device_id"]] = Episode(bool(row["active"]), row["last_end"], row["open_since"])
         # client_id 는 브로커 안에서 유일해야 한다. 같은 ID 로 두 번 붙으면 먼저 붙은 쪽이 끊긴다.
@@ -108,6 +120,7 @@ class Ingest:
             log.error("브로커 접속 거부: %s (계정 · 비밀번호 확인)", reason_code)
             return
         log.info("브로커 접속: %s:%s", config.MQTT_HOST, config.MQTT_PORT)
+        self.set_broker(True)
         # 구독은 반드시 여기서 한다. 브로커가 재시작돼 다시 붙었을 때 자동으로 재구독된다.
         # 실제 QoS = min(발행 QoS, 구독 QoS) 이므로 1 로 구독해야 door · vent · status 가 QoS 1 로 온다.
         client.subscribe(f"{config.TOPIC_PREFIX}/#", qos=1)
@@ -122,6 +135,13 @@ class Ingest:
 
     def on_disconnect(self, client, userdata, flags, reason_code, properties):
         log.warning("브로커 연결 끊김: %s — 자동 재접속 시도", reason_code)
+        self.set_broker(False)
+
+    def set_broker(self, up: bool) -> None:
+        """paho 스레드에서 불린다. 값 두 개를 바꿀 뿐이라 잠금 없이 둔다 (읽는 쪽은 화면 표시뿐)."""
+        if up != self.broker_up:
+            self.broker_since = int(time.time() * 1000)
+        self.broker_up = up
 
     def on_message(self, client, userdata, msg):
         # 판정 기준 시각은 기기의 ts 가 아니라 서버가 받은 시각이다. 가능한 한 일찍 찍는다.

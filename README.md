@@ -61,7 +61,7 @@ docker compose up -d --build
 | `app/sse.py` | SSE 허브 |
 | `app/auth.py` · `app/api.py` | 로그인 · JWT · REST 엔드포인트 |
 | `app/static/` | 대시보드 (HTML · CSS · JS, 외부 라이브러리 없음) |
-| `tests/` | 단위 테스트 84개 |
+| `tests/` | 단위 테스트 86개 |
 
 ## API
 
@@ -76,7 +76,7 @@ docker compose up -d --build
 | `GET /alerts?from=&to=` | viewer · manager | 경보 목록 |
 | `POST /devices/{device_id}/commands` | manager | 환기장치 on/off (`Idempotency-Key` 지원) |
 | `GET /events?token=` | viewer · manager | SSE (`reading` · `alert` · `status`) |
-| `GET /meta` · `GET /latest` | viewer · manager | 화면 전용 추가 API (prefix · 학번, 기기별 최신값) |
+| `GET /meta` · `GET /latest` | viewer · manager | 화면 전용 추가 API (prefix · 학번 · 앱–브로커 연결 상태, 기기별 최신값) |
 
 ## 주요 수치
 
@@ -113,6 +113,7 @@ docker compose exec sim simctl clear
 ## 알고 있는 한계
 
 - 브로커가 내려가 있거나 앱이 죽어 있는 동안의 QoS 0 메시지는 받을 수 없다.
+- 브로커가 내려가면 출입문은 `online` 으로 남는다(계약상 stale 판정 대상이 아니다). 대신 화면 머리말에 "브로커 연결 끊김"과 끊긴 시각을 띄운다.
 - 기기의 `seq` 가 다시 1 부터 시작하면, DB 가 남아 있는 한 새 메시지가 중복으로 처리된다.
 - JWT 서명 키는 볼륨의 파일에 평문으로 있다(권한 600). 볼륨을 지우면 키가 바뀌어 다시 로그인해야 한다.
 - 브로커 구간은 평문(1883)이다. 호스트에 공개하지 않는 것으로 범위를 줄였다.

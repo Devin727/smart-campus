@@ -78,6 +78,22 @@ def load_devices(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     ).fetchall()
 
 
+def load_latest(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """재시작 때 기기별 마지막 측정값(seq 가 가장 큰 행)을 복원한다.
+
+    출입문처럼 바뀔 때만 보내는 기기는 재시작 뒤 다음 메시지가 올 때까지 화면 값이 비기 때문이다.
+    PRIMARY KEY 가 (device_id, seq) 라서 기기마다 인덱스 끝 한 칸만 읽는다.
+    """
+    return conn.execute(
+        """
+        SELECT r.device_id, r.seq, r.ts, r.received_at, r.data
+        FROM readings r
+        JOIN (SELECT device_id, MAX(seq) AS seq FROM readings GROUP BY device_id) m
+          ON m.device_id = r.device_id AND m.seq = r.seq
+        """
+    ).fetchall()
+
+
 def save_batch(conn: sqlite3.Connection, devices: list[tuple], readings: list[tuple]) -> list[bool]:
     """한 묶음을 트랜잭션 하나로 저장한다. readings 각 행이 새로 들어갔는지를 돌려준다.
 

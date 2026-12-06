@@ -31,6 +31,7 @@ T0 = 1_795_000_000_000
 def client():
     conn = db.connect(config.DB_PATH)
     rows = [("co2-01", seq, T0 + seq, T0 + seq * 1000, json.dumps({"co2": 800 + seq})) for seq in range(1, N + 1)]
+    rows.append(("door-01", 3, T0, T0, json.dumps({"state": "open"})))
     db.save_batch(conn, [("co2-01", "co2", "roomA"), ("door-01", "door", "roomB"), ("vent-01", "vent", "roomA")], rows)
     conn.close()
     with TestClient(main.app) as c:
@@ -87,7 +88,8 @@ def test_devices(client):
     assert [d["device_id"] for d in items] == ["co2-01", "door-01", "vent-01"]
     assert items[0] == {"device_id": "co2-01", "type": "co2", "room": "roomA", "status": "online",
                         "last_seen": items[0]["last_seen"]}
-    assert items[1]["last_seen"] is None and items[1]["status"] == "online"   # 데이터가 없어도 목록에 나온다
+    assert items[1]["last_seen"] == T0 and items[1]["status"] == "online"     # door 는 오래 조용해도 stale 이 아니다
+    assert items[2]["last_seen"] is None and items[2]["status"] == "online"   # 데이터가 없어도 목록에 나온다
 
 
 def test_readings_pages(client):
@@ -179,3 +181,26 @@ def test_jwt_key_survives_restart(monkeypatch):
 def test_jwt_key_from_env_wins(monkeypatch):
     monkeypatch.setenv("JWT_SECRET", "x" * 40)
     assert config.load_jwt_secret() == "x" * 40
+
+
+def test_meta_shows_broker_link(client):
+    """앱 ↔ 브로커 연결 상태는 화면 전용 API 로만 알린다. health 와 기기 상태는 그대로다."""
+    ingest = client.app.state.ingest
+    assert get(client, "/meta").json()["broker"]["connected"] is False      # 테스트에는 브로커가 없다
+    ingest.set_broker(True)
+    up = get(client, "/meta").json()["broker"]
+    assert up["connected"] is True and up["since"] <= int(time.time() * 1000)
+    ingest.set_broker(False)
+    down = get(client, "/meta").json()["broker"]
+    assert down["connected"] is False and down["since"] >= up["since"]
+    assert client.get("/api/v1/health").json() == {"status": "ok"}
+    states = {d["device_id"]: d["status"] for d in get(client, "/devices").json()}
+    assert states["door-01"] == "online"                                     # 브로커가 끊겨도 door 는 stale 로 바꾸지 않는다
+
+
+def test_latest_restored_after_restart(client):
+    """앱이 시작할 때 DB 의 마지막 측정값을 읽어 온다 — 드물게 보내는 출입문 값이 비지 않는다."""
+    latest = {item["device_id"]: item for item in get(client, "/latest").json()}
+    assert latest["door-01"]["data"] == {"state": "open"} and latest["door-01"]["seq"] == 3
+    assert latest["co2-01"]["seq"] == N and latest["co2-01"]["data"] == {"co2": 800 + N}
+    assert "vent-01" not in latest                      # 측정값이 한 번도 없던 기기는 그대로 비어 있다
