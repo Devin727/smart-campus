@@ -248,3 +248,24 @@ def test_bad_message_does_not_sink_the_batch(client):
     items = get(client, "/readings", device_id="co2-77").json()["items"]
     assert [i["seq"] for i in items] == [1, 2, 3]
     assert "co2-77" in [d["device_id"] for d in get(client, "/devices").json()]   # 새 기기 등록도 살아남는다
+
+
+def test_retained_status_does_not_reset_stale_clock(client):
+    """앱이 다시 구독할 때 받는 보관된 online 은 stale 기준 시각을 새로 고치지 않는다."""
+    ingest = client.app.state.ingest
+    now = int(time.time() * 1000)
+    topic = f"{config.TOPIC_PREFIX}/roomD/co2/co2-88"
+    old = json.dumps({"device_id": "co2-88", "seq": 1, "ts": now - 300_000, "data": {"co2": 500}}).encode()
+
+    async def run(retained):
+        await ingest.handle_batch([(topic, old, now - 300_000, False)]) if retained is None else None
+        if retained is not None:
+            await ingest.handle_batch([(topic + "/status", b"online", now, retained)])
+
+    status = lambda: next(d["status"] for d in get(client, "/devices").json() if d["device_id"] == "co2-88")
+    client.portal.call(run, None)                       # 5분 전에 받은 데이터 하나
+    assert status() == "stale"
+    client.portal.call(run, True)                       # 보관된 online (재구독 직후)
+    assert status() == "stale"
+    client.portal.call(run, False)                      # 방금 실제로 다시 붙은 기기의 online
+    assert status() == "online"

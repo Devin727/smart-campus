@@ -9,3 +9,4 @@ mosquitto/passwd
 mosquitto/secure/passwd
 # 앱이 만든 JWT 서명 키 (컨테이너에서는 appdata 볼륨 안에 생긴다)
 jwt.key
+.DS_Store

@@ -147,7 +147,7 @@ class Ingest:
     def on_message(self, client, userdata, msg):
         # 판정 기준 시각은 기기의 ts 가 아니라 서버가 받은 시각이다. 가능한 한 일찍 찍는다.
         received_at = int(time.time() * 1000)
-        self.loop.call_soon_threadsafe(self.queue.put_nowait, (msg.topic, msg.payload, received_at))
+        self.loop.call_soon_threadsafe(self.queue.put_nowait, (msg.topic, msg.payload, received_at, msg.retain))
 
     # ── 이벤트 루프에서 실행 ─────────────────────────────────────────────────
     async def consume(self) -> None:
@@ -181,11 +181,12 @@ class Ingest:
         device_rows = self.pending_devices
         reading_rows: list[tuple] = []
         accepted: list[tuple] = []          # (Device, msg, received_at) — reading_rows 와 같은 순서
-        for topic, payload, received_at in batch:
+        for topic, payload, received_at, *flags in batch:
+            retained = bool(flags and flags[0])           # 브로커가 보관해 둔 메시지를 구독 직후에 받은 것
             self.stats["received"] += 1
             parts = topic.split("/")[self.prefix_depth:]      # [방, 종류, 기기] + 꼬리
             if len(parts) == 4 and parts[3] == "status":
-                self.handle_status(parts, payload, received_at, device_rows)
+                self.handle_status(parts, payload, received_at, device_rows, retained)
             elif len(parts) == 3:
                 room, kind, device_id = parts
                 try:
@@ -265,7 +266,8 @@ class Ingest:
             except Exception:
                 log.exception("주기 작업 실패")
 
-    def handle_status(self, parts: list[str], payload: bytes, received_at: int, device_rows: dict) -> None:
+    def handle_status(self, parts: list[str], payload: bytes, received_at: int, device_rows: dict,
+                      retained: bool = False) -> None:
         room, kind, device_id, _ = parts
         text = payload.decode("utf-8", errors="replace").strip()
         if text not in ("online", "offline"):
@@ -273,7 +275,9 @@ class Ingest:
             self.stats["invalid:bad_status"] += 1
             return
         device = self.touch_device(device_id, kind, room, device_rows)
-        device.conn, device.conn_at = text, received_at
+        # 보관된(retained) status 는 "지금 막 online 이 됐다"가 아니라 예전에 발행된 값이다.
+        # 그 수신 시각을 stale 기준으로 쓰면, 앱이 재시작할 때마다 조용한 기기가 30초 동안 online 으로 보인다.
+        device.conn, device.conn_at = text, (None if retained else received_at)
         self.stats["status"] += 1
 
     def touch_device(self, device_id: str, kind: str, room: str, device_rows: dict) -> Device:
