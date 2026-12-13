@@ -8,7 +8,7 @@
 
 코드 작성 전반에 Claude Code를 사용했다. 구현 범위와 순서를 정하고, 각 단계에서 참고할 계약 조항, 강의자료, 실습 코드를 지정했다. 구현 기준은 `CONTRACT.md`를 우선하고, 그다음으로 프로젝트 안내서, 강의자료, 기존 실습 코드를 참고했다. 결과는 단위 테스트, Docker Compose 스택, 공개 채점기로 검증했다. 공개 채점에서 만점을 받은 뒤에도 브로커 중단, 앱 재시작, 동시 제어 요청 등 별도 장애 시나리오를 실행해 결함을 찾아 수정했다.
 
-아래 일곱 사례는 강의의 **Problem → Prompt → AI Solution → Test / Error → Refine → Final Design → What I Learned** 형식으로 정리했다. 프롬프트는 구현이나 검증에 사용한 핵심 지시를 발췌했다.
+아래 여덟 사례는 강의의 **Problem → Prompt → AI Solution → Test / Error → Refine → Final Design → What I Learned** 형식으로 정리했다. 프롬프트는 구현이나 검증에 사용한 핵심 지시를 발췌했다.
 
 ## 단계별 구현 및 검증
 
